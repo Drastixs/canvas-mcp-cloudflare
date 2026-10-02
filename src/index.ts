@@ -10,7 +10,8 @@ import {
   ListResourcesRequestSchema,
   ListToolsRequestSchema,
   ReadResourceRequestSchema,
-  Tool
+  Tool,
+  isInitializeRequest
 } from "@modelcontextprotocol/sdk/types.js";
 import { CanvasClient } from "./client.js";
 import * as dotenv from "dotenv";
@@ -865,9 +866,11 @@ type StructuredToolError = {
 };
 
 type StreamableHttpRuntime = {
-  transport: StreamableHTTPServerTransport;
+  sessions: Map<string, StreamableHTTPServerTransport>;
   httpServer: HttpServer;
 };
+
+const MAX_HTTP_SESSIONS = 64;
 
 export const ALL_TOOLSETS: readonly Toolset[] = ["student", "instructor", "admin"];
 const DEFAULT_TOOLSETS: readonly Toolset[] = ["student"];
@@ -1062,10 +1065,15 @@ export class CanvasMCPServer {
       return this.handleTokenRefresh();
     });
 
-    this.server = new Server(
+    this.server = this.createProtocolServer();
+  }
+
+  // Each streamable-http session needs its own protocol server; stdio uses this.server.
+  private createProtocolServer(): Server {
+    const server = new Server(
       {
-        name: config.name,
-        version: config.version
+        name: this.config.name,
+        version: this.config.version
       },
       {
         capabilities: {
@@ -1075,8 +1083,9 @@ export class CanvasMCPServer {
       }
     );
 
-    this.setupHandlers();
-    this.setupErrorHandling();
+    this.setupHandlers(server);
+    this.setupErrorHandling(server);
+    return server;
   }
 
   private async handleTokenRefresh(): Promise<string | null> {
@@ -1114,8 +1123,8 @@ export class CanvasMCPServer {
     }
   }
 
-  private setupErrorHandling(): void {
-    this.server.onerror = (error) => {
+  private setupErrorHandling(server: Server): void {
+    server.onerror = (error) => {
       console.error(`[${this.config.name} Error]`, error);
     };
   }
@@ -1192,9 +1201,9 @@ export class CanvasMCPServer {
     };
   }
 
-  private setupHandlers(): void {
+  private setupHandlers(server: Server): void {
     // List available resources
-    this.server.setRequestHandler(ListResourcesRequestSchema, async () => {
+    server.setRequestHandler(ListResourcesRequestSchema, async () => {
       try {
         const courses = await this.client.listCourses();
         
@@ -1287,7 +1296,7 @@ export class CanvasMCPServer {
     });
 
     // Read resource content
-    this.server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
+    server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
       const uri = request.params.uri;
       const [type, id] = uri.split("://");
       
@@ -1379,12 +1388,12 @@ export class CanvasMCPServer {
     });
 
     // List available tools
-    this.server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({
       tools: this.tools
     }));
 
     // Handle tool calls with comprehensive error handling
-    this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
+    server.setRequestHandler(CallToolRequestSchema, async (request) => {
       try {
         const rawArgs = (request.params.arguments ?? {}) as Record<string, unknown>;
         const includeRaw = rawArgs.include_raw === true;
@@ -2201,11 +2210,7 @@ export class CanvasMCPServer {
     }
 
     const httpConfig = this.getHttpConfig();
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: httpConfig.statefulSession ? () => randomUUID() : undefined,
-      enableJsonResponse: httpConfig.enableJsonResponse
-    });
-    await this.server.connect(transport);
+    const sessions = new Map<string, StreamableHTTPServerTransport>();
 
     const requestHandler = async (req: IncomingMessage, res: ServerResponse) => {
       try {
@@ -2253,6 +2258,66 @@ export class CanvasMCPServer {
           }
         }
 
+        if (!httpConfig.statefulSession) {
+          // Stateless: a fresh server and transport per request, so restarts and
+          // concurrent clients never see another client's session state.
+          const transport = new StreamableHTTPServerTransport({
+            sessionIdGenerator: undefined,
+            enableJsonResponse: httpConfig.enableJsonResponse
+          });
+          const server = this.createProtocolServer();
+          res.on("close", () => {
+            void transport.close();
+            void server.close();
+          });
+          await server.connect(transport);
+          await transport.handleRequest(req, res, parsedBody);
+          return;
+        }
+
+        const sessionHeader = req.headers["mcp-session-id"];
+        const sessionId = Array.isArray(sessionHeader) ? sessionHeader[0] : sessionHeader;
+        let transport = sessionId ? sessions.get(sessionId) : undefined;
+
+        if (!transport) {
+          if (sessionId || method !== "POST" || !isInitializeRequest(parsedBody)) {
+            res.statusCode = sessionId ? 404 : 400;
+            res.setHeader("content-type", "application/json");
+            res.end(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                error: {
+                  code: -32000,
+                  message: sessionId ? "Session not found" : "Bad Request: no valid session ID provided"
+                },
+                id: null
+              })
+            );
+            return;
+          }
+
+          const created = new StreamableHTTPServerTransport({
+            sessionIdGenerator: () => randomUUID(),
+            enableJsonResponse: httpConfig.enableJsonResponse,
+            onsessioninitialized: (id) => {
+              // Map iteration order is insertion order, so the first key is the oldest session.
+              while (sessions.size >= MAX_HTTP_SESSIONS) {
+                const oldest = sessions.keys().next().value as string;
+                void sessions.get(oldest)?.close();
+                sessions.delete(oldest);
+              }
+              sessions.set(id, created);
+            }
+          });
+          created.onclose = () => {
+            if (created.sessionId) {
+              sessions.delete(created.sessionId);
+            }
+          };
+          await this.createProtocolServer().connect(created);
+          transport = created;
+        }
+
         await transport.handleRequest(req, res, parsedBody);
       } catch (error) {
         console.error(`Error handling streamable-http request:`, error);
@@ -2282,7 +2347,7 @@ export class CanvasMCPServer {
       httpServer.listen(httpConfig.port, httpConfig.host, () => resolve());
     });
 
-    this.streamableHttpRuntime = { transport, httpServer };
+    this.streamableHttpRuntime = { sessions, httpServer };
     console.error(
       `${this.config.name} running on streamable-http at http://${httpConfig.host}:${httpConfig.port}${httpConfig.path}`
     );
@@ -2305,7 +2370,10 @@ export class CanvasMCPServer {
 
   async close(): Promise<void> {
     if (this.streamableHttpRuntime) {
-      await this.streamableHttpRuntime.transport.close();
+      for (const transport of this.streamableHttpRuntime.sessions.values()) {
+        await transport.close();
+      }
+      this.streamableHttpRuntime.sessions.clear();
       await new Promise<void>((resolve, reject) => {
         this.streamableHttpRuntime?.httpServer.close((error) => {
           if (error) {
