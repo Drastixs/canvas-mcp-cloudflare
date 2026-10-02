@@ -694,6 +694,8 @@ export interface MCPTransportHttpConfig {
   statefulSession?: boolean;
   enableJsonResponse?: boolean;
   allowedOrigins?: string[];
+  bearerToken?: string;
+  maxRequestBytes?: number;
 }
 
 export interface MCPTransportConfig {

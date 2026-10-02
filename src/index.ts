@@ -36,7 +36,7 @@ import {
 import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
 import { type Readable, type Writable } from "node:stream";
 import { type AddressInfo } from "node:net";
-import { randomUUID } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -965,7 +965,53 @@ function buildToolInputSchema(tool: Tool): Tool["inputSchema"] {
   } as Tool["inputSchema"];
 }
 
-const TOOLS: Tool[] = RAW_TOOLS.map((tool) => ({
+const DEFAULT_READ_ONLY_TOOLS = new Set([
+  "canvas_check_auth",
+  "canvas_health_check",
+  "canvas_list_courses",
+  "canvas_get_course",
+  "canvas_list_assignments",
+  "canvas_get_assignment",
+  "canvas_list_assignment_groups",
+  "canvas_get_submission",
+  "canvas_list_files",
+  "canvas_get_file",
+  "canvas_list_folders",
+  "canvas_list_pages",
+  "canvas_get_page",
+  "canvas_list_calendar_events",
+  "canvas_get_upcoming_assignments",
+  "canvas_get_dashboard",
+  "canvas_get_dashboard_cards",
+  "canvas_get_course_grades",
+  "canvas_get_user_grades",
+  "canvas_get_user_profile",
+  "canvas_list_modules",
+  "canvas_get_module",
+  "canvas_list_module_items",
+  "canvas_get_module_item",
+  "canvas_list_discussion_topics",
+  "canvas_get_discussion_topic",
+  "canvas_list_announcements",
+  "canvas_list_quizzes",
+  "canvas_get_quiz",
+  "canvas_list_rubrics",
+  "canvas_get_rubric",
+  "canvas_list_conversations",
+  "canvas_get_conversation",
+  "canvas_list_notifications",
+  "canvas_get_syllabus"
+]);
+
+const configuredToolAllowlist = (process.env.MCP_TOOL_ALLOWLIST ?? "")
+  .split(",")
+  .map((name) => name.trim())
+  .filter(Boolean);
+const ENABLED_TOOL_NAMES = configuredToolAllowlist.length > 0
+  ? new Set(configuredToolAllowlist)
+  : DEFAULT_READ_ONLY_TOOLS;
+
+const TOOLS: Tool[] = RAW_TOOLS.filter((tool) => ENABLED_TOOL_NAMES.has(tool.name)).map((tool) => ({
   ...tool,
   inputSchema: buildToolInputSchema(tool),
   annotations: buildToolAnnotations(tool.name)
@@ -1344,6 +1390,10 @@ export class CanvasMCPServer {
         const includeRaw = rawArgs.include_raw === true;
         const { include_raw: _includeRaw, ...args } = rawArgs;
         const toolName = request.params.name;
+
+        if (!ENABLED_TOOL_NAMES.has(toolName)) {
+          throw new Error(`Tool is disabled by the server allowlist: ${toolName}`);
+        }
         
         console.error(`[Canvas MCP] Executing tool: ${toolName}`);
 
@@ -1373,7 +1423,7 @@ export class CanvasMCPServer {
                   code: "auth_required",
                   retryable: false,
                   message: "Not authenticated with Canvas. No access token available.",
-                  suggestion: "Call the canvas_authenticate tool to set up authentication (credentials are read from CANVAS_EMAIL and CANVAS_PASSWORD env vars). You should only have to do this once. If you have issues, go to Settings > Access Tokens in Canvas.",
+                  suggestion: "Complete the administrator-provided interactive Canvas OAuth bootstrap.",
                   tool: toolName
                 })
               }],
@@ -2078,8 +2128,15 @@ export class CanvasMCPServer {
 
   private async parseHttpRequestBody(req: IncomingMessage): Promise<unknown> {
     const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    const maxRequestBytes = this.getHttpConfig().maxRequestBytes;
     for await (const chunk of req) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buffer.length;
+      if (totalBytes > maxRequestBytes) {
+        throw new Error("request_body_too_large");
+      }
+      chunks.push(buffer);
     }
 
     if (chunks.length === 0) {
@@ -2101,8 +2158,21 @@ export class CanvasMCPServer {
       path: this.config.transport?.http?.path ?? "/mcp",
       statefulSession: this.config.transport?.http?.statefulSession ?? true,
       enableJsonResponse: this.config.transport?.http?.enableJsonResponse ?? true,
-      allowedOrigins: this.config.transport?.http?.allowedOrigins ?? []
+      allowedOrigins: this.config.transport?.http?.allowedOrigins ?? [],
+      bearerToken: this.config.transport?.http?.bearerToken,
+      maxRequestBytes: this.config.transport?.http?.maxRequestBytes ?? 1_048_576
     };
+  }
+
+  private hasValidBearerToken(req: IncomingMessage): boolean {
+    const expected = this.getHttpConfig().bearerToken;
+    if (!expected) return false;
+    const provided = req.headers.authorization;
+    if (!provided?.startsWith("Bearer ")) return false;
+    const actual = provided.slice("Bearer ".length);
+    const expectedBuffer = Buffer.from(expected);
+    const actualBuffer = Buffer.from(actual);
+    return expectedBuffer.length === actualBuffer.length && timingSafeEqual(expectedBuffer, actualBuffer);
   }
 
   private isAllowedOrigin(req: IncomingMessage): boolean {
@@ -2147,6 +2217,14 @@ export class CanvasMCPServer {
           return;
         }
 
+        if (!this.hasValidBearerToken(req)) {
+          res.statusCode = 401;
+          res.setHeader("www-authenticate", "Bearer");
+          res.setHeader("content-type", "application/json");
+          res.end(JSON.stringify({ error: "Unauthorized" }));
+          return;
+        }
+
         if (!this.isAllowedOrigin(req)) {
           res.statusCode = 403;
           res.setHeader("content-type", "application/json");
@@ -2167,8 +2245,8 @@ export class CanvasMCPServer {
         if (method === "POST") {
           try {
             parsedBody = await this.parseHttpRequestBody(req);
-          } catch {
-            res.statusCode = 400;
+          } catch (error) {
+            res.statusCode = error instanceof Error && error.message === "request_body_too_large" ? 413 : 400;
             res.setHeader("content-type", "application/json");
             res.end(JSON.stringify({ error: "Invalid JSON body" }));
             return;
@@ -2302,6 +2380,10 @@ export function loadConfigFromEnvironment(env = process.env): MCPServerConfig {
   }
 
   const transportMode = env.MCP_TRANSPORT === "streamable-http" ? "streamable-http" : "stdio";
+  const bearerToken = env.MCP_BEARER_TOKEN?.trim();
+  if (transportMode === "streamable-http" && !bearerToken) {
+    throw new Error("MCP_BEARER_TOKEN is required for streamable-http transport.");
+  }
   const allowedOrigins = (env.MCP_HTTP_ALLOWED_ORIGINS ?? "")
     .split(",")
     .map((origin) => origin.trim())
@@ -2329,7 +2411,9 @@ export function loadConfigFromEnvironment(env = process.env): MCPServerConfig {
         path: env.MCP_HTTP_PATH || "/mcp",
         statefulSession: (env.MCP_HTTP_STATEFUL || "true") !== "false",
         enableJsonResponse: (env.MCP_HTTP_JSON_RESPONSE || "true") !== "false",
-        allowedOrigins
+        allowedOrigins,
+        bearerToken,
+        maxRequestBytes: parseInt(env.MCP_HTTP_MAX_REQUEST_BYTES || "1048576", 10)
       }
     }
   };

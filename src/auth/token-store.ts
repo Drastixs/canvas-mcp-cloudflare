@@ -15,15 +15,21 @@ export interface StoredTokens {
   user?: { id: number; name: string };
 }
 
-const STORE_DIR = path.join(os.homedir(), '.canvas-mcp');
-const STORE_FILE = path.join(STORE_DIR, 'tokens.json');
+function getStoreDir(): string {
+  return process.env.CANVAS_TOKEN_STORE_DIR?.trim() || path.join(os.homedir(), '.canvas-mcp');
+}
+
+function getStoreFile(): string {
+  return path.join(getStoreDir(), 'tokens.json');
+}
 
 export function getTokenStorePath(): string {
-  return STORE_FILE;
+  return getStoreFile();
 }
 
 export function loadTokens(domain: string): StoredTokens | null {
   try {
+    const STORE_FILE = getStoreFile();
     if (!fs.existsSync(STORE_FILE)) return null;
     const raw = fs.readFileSync(STORE_FILE, 'utf-8');
     const data = JSON.parse(raw) as StoredTokens;
@@ -36,6 +42,8 @@ export function loadTokens(domain: string): StoredTokens | null {
 }
 
 export function saveTokens(tokens: StoredTokens): void {
+  const STORE_DIR = getStoreDir();
+  const STORE_FILE = getStoreFile();
   if (!fs.existsSync(STORE_DIR)) {
     fs.mkdirSync(STORE_DIR, { recursive: true, mode: 0o700 });
   }
@@ -46,6 +54,7 @@ export function saveTokens(tokens: StoredTokens): void {
 
 export function clearAccessToken(): void {
   try {
+    const STORE_FILE = getStoreFile();
     if (!fs.existsSync(STORE_FILE)) return;
     const raw = fs.readFileSync(STORE_FILE, 'utf-8');
     const data = JSON.parse(raw) as StoredTokens;
