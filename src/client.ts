@@ -92,7 +92,7 @@ export class CanvasClient {
       async (response) => {
         const { headers, data } = response;
         const linkHeader = headers.link;
-        const contentType = headers['content-type'] || '';
+        const contentType = String(headers['content-type'] ?? '');
 
         // Only handle pagination for JSON responses
         if (Array.isArray(data) && linkHeader && contentType.includes('application/json')) {
