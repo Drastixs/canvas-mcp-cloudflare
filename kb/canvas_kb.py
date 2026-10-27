@@ -253,14 +253,65 @@ def firefox_cookies(domain_suffix):
     return jar
 
 
+CREDS = Path(os.environ.get("UOM_CREDENTIALS", "~/.config/uom-video/credentials.env")).expanduser()
+PORTAL_COOKIES = CREDS.parent / "cookies.json"
+UA = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0"
+
+
+def _portal_ok(s):
+    return s.get(f"{PORTAL}/lectures/", allow_redirects=False, timeout=30).status_code == 200
+
+
+def _shib_login(s):
+    """Walk the University Shibboleth (CAS) forms with UOM_USERNAME/UOM_PASSWORD. No MFA on this path."""
+    import html as htmlmod
+    from urllib.parse import urljoin
+    env = dict(l.strip().split("=", 1) for l in CREDS.read_text().splitlines() if "=" in l and not l.startswith("#"))
+    user, pw = env["UOM_USERNAME"].strip("'\""), env["UOM_PASSWORD"].strip("'\"")
+    r = s.get(f"{PORTAL}/lectures/", timeout=30)
+    for _ in range(6):
+        if r.url.startswith(PORTAL) and r.status_code == 200:
+            return True
+        m = re.search(r'<form[^>]*action="([^"]*)"[^>]*>(.*?)</form>', r.text, re.S | re.I)
+        if not m:
+            break
+        data = {}
+        for tag in re.findall(r"<input[^>]*>", m.group(2), re.I):
+            n, v = re.search(r'name="([^"]+)"', tag), re.search(r'value="([^"]*)"', tag)
+            if n and not re.search(r'type="(checkbox|radio)"', tag, re.I):
+                data[n.group(1)] = htmlmod.unescape(v.group(1)) if v else ""
+        if "j_password" in data and data.get("j_username") == user:
+            break  # password form came back again: bad credentials
+        data.update({k: user for k in data if k == "j_username"})
+        data.update({k: pw for k in data if k == "j_password"})
+        if "shib_idp_ls_supported" in data:
+            data["shib_idp_ls_supported"] = "false"
+        data.setdefault("_eventId_proceed", "")
+        r = s.post(urljoin(r.url, htmlmod.unescape(m.group(1))), data=data, timeout=30)
+    return False
+
+
 def portal_session():
+    """Logged-in video portal session: cached cookies -> Shibboleth login with stored creds -> Firefox cookies."""
     s = requests.Session()
-    s.cookies.update(firefox_cookies("video.manchester.ac.uk"))
-    r = s.get(f"{PORTAL}/lectures/", allow_redirects=False, timeout=30)
-    if r.status_code != 200:
-        sys.exit("Video portal session missing/expired: log in at https://video.manchester.ac.uk/lectures "
-                 "in Firefox, wait ~15s, then retry.")
-    return s
+    s.headers["User-Agent"] = UA
+    if PORTAL_COOKIES.exists():
+        s.cookies.update(json.loads(PORTAL_COOKIES.read_text()))
+        if _portal_ok(s):
+            return s
+        s.cookies.clear()
+    if CREDS.exists() and _shib_login(s) and _portal_ok(s):
+        PORTAL_COOKIES.write_text(json.dumps(requests.utils.dict_from_cookiejar(s.cookies)))
+        PORTAL_COOKIES.chmod(0o600)
+        return s
+    try:
+        s.cookies.update(firefox_cookies("video.manchester.ac.uk"))
+        if _portal_ok(s):
+            return s
+    except Exception:
+        pass
+    raise RuntimeError(f"Video portal login failed: check {CREDS} (UOM_USERNAME/UOM_PASSWORD) "
+                       "or log in at https://video.manchester.ac.uk/lectures in Firefox.")
 
 
 def list_recordings(s):
@@ -272,8 +323,21 @@ def list_recordings(s):
         vids = r.json()["videos"]
         out += vids[1:]
         if len(out) >= vids[0]["itemsTotal"] or len(vids) <= 1:
+            for v in out:
+                v["uuid"] = v["path"].rstrip("/").split("/")[-1]
+                v["code"] = recording_code(v["title"])
+                v["date"] = recording_date(v["creationDate"])
             return out
         page += 1
+
+
+def recording_code(title):
+    m = re.match(r"\s*([A-Z]{3,5}\s?\d?[0-9A-Z]{3,6})", title)
+    return re.sub(r"\s+", "", m.group(1)) if m else ""
+
+
+def recording_date(created):
+    return time.strftime("%Y-%m-%d", time.strptime(re.sub(r" [A-Z]{3,4} ", " ", created), "%a %b %d %H:%M:%S %Y"))
 
 
 def video_course_dirs():
@@ -283,6 +347,40 @@ def video_course_dirs():
     return m
 
 
+def fetch_recording(s, v, mp4=True, base=None):
+    """Download captions (+ mp4) for one recording dict from list_recordings. Returns its metadata."""
+    base = base or video_course_dirs().get(v["code"]) or ROOT / "courses" / "_other"
+    stem = base / "videos" / safe(f"{v['date']} {v['title']}", 150)
+    stem.parent.mkdir(parents=True, exist_ok=True)
+    page = s.get(PORTAL + v["path"], timeout=60).text
+    vid = re.search(r'const videoId = "([^"]+)"', page)
+    vtt = re.search(r'const captions = "([^"]*)"', page)
+    dur = re.search(r'Duration: ([\d:]+)', page)
+    meta = {"title": v["title"], "date": v["date"], "code": v["code"], "url": PORTAL + v["path"],
+            "creator": v.get("creator"), "duration": dur.group(1) if dur else None, "stem": str(stem)}
+    if vtt and vtt.group(1) and not stem.with_suffix(".vtt").exists():
+        r = requests.get(vtt.group(1).replace("&amp;", "&"), timeout=60)
+        if r.ok:
+            stem.with_suffix(".vtt").write_text(r.text)
+    meta["captions"] = stem.with_suffix(".vtt").exists()
+    if vid and mp4:
+        dest = stem.with_suffix(".mp4")
+        if not dest.exists():
+            r = s.get(f"{PORTAL}/weblounge-files/{vid.group(1)}", stream=True, timeout=600)
+            if r.ok:
+                tmp = dest.with_suffix(".mp4.part")
+                with open(tmp, "wb") as fh:
+                    for chunk in r.iter_content(1 << 20):
+                        fh.write(chunk)
+                tmp.replace(dest)
+    meta["mp4"] = stem.with_suffix(".mp4").exists()
+    stem.with_suffix(".json").write_text(json.dumps(meta, indent=1))
+    vstate = load_state("videos")
+    vstate[v["uuid"]] = meta
+    save_state("videos", vstate)
+    return meta
+
+
 def videos(args):
     s = portal_session()
     vstate = load_state("videos")
@@ -290,42 +388,12 @@ def videos(args):
     recs = list_recordings(s)
     log(f"{len(recs)} recordings on the portal")
     for v in recs:
-        uuid = v["path"].rstrip("/").split("/")[-1]
-        if uuid in vstate and (args.no_mp4 or vstate[uuid].get("mp4")):
+        if v["code"] not in cdirs:
             continue
-        code = re.match(r"\s*([A-Z]{3,5}\s?\d?[0-9A-Z]{3,6})", v["title"])
-        code = re.sub(r"\s+", "", code.group(1)) if code else ""
-        if code not in cdirs:
+        if v["uuid"] in vstate and (args.no_mp4 or vstate[v["uuid"]].get("mp4")):
             continue
-        base = cdirs[code]
-        when = time.strftime("%Y-%m-%d", time.strptime(re.sub(r" [A-Z]{3,4} ", " ", v["creationDate"]), "%a %b %d %H:%M:%S %Y"))
-        stem = base / "videos" / safe(f"{when} {v['title']}", 150)
-        stem.parent.mkdir(parents=True, exist_ok=True)
-        page = s.get(PORTAL + v["path"], timeout=60).text
-        vid = re.search(r'const videoId = "([^"]+)"', page)
-        vtt = re.search(r'const captions = "([^"]*)"', page)
-        dur = re.search(r'Duration: ([\d:]+)', page)
-        meta = {"title": v["title"], "date": when, "url": PORTAL + v["path"], "creator": v.get("creator"),
-                "duration": dur.group(1) if dur else None, "stem": str(stem)}
-        if vtt and vtt.group(1) and not stem.with_suffix(".vtt").exists():
-            r = requests.get(vtt.group(1).replace("&amp;", "&"), timeout=60)
-            if r.ok:
-                stem.with_suffix(".vtt").write_text(r.text)
-        if vid and not args.no_mp4:
-            mp4 = stem.with_suffix(".mp4")
-            if not mp4.exists():
-                r = s.get(f"{PORTAL}/weblounge-files/{vid.group(1)}", stream=True, timeout=600)
-                if r.ok:
-                    tmp = mp4.with_suffix(".mp4.part")
-                    with open(tmp, "wb") as fh:
-                        for chunk in r.iter_content(1 << 20):
-                            fh.write(chunk)
-                    tmp.replace(mp4)
-            meta["mp4"] = mp4.exists()
-        stem.with_suffix(".json").write_text(json.dumps(meta, indent=1))
-        vstate[uuid] = meta
-        save_state("videos", vstate)
-        log(f"   + {stem.relative_to(ROOT)}")
+        meta = fetch_recording(s, v, mp4=not args.no_mp4, base=cdirs[v["code"]])
+        log(f"   + {Path(meta['stem']).relative_to(ROOT)}")
 
 
 # ---------------------------------------------------------------- text extraction

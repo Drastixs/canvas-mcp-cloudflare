@@ -27,7 +27,8 @@ Course codes: check `courses.json` or `ls ~/Documents/Uni/canvas/courses`.
 
 - `canvas-kb all` — sync Canvas, fetch new lecture recordings + captions, extract text, reindex (incremental; safe to re-run).
 - `canvas-kb sync --course 86642` to sync any one course by id (bypasses the Year-2 filter); `canvas-kb videos --no-mp4` for captions only.
-- Video portal uses the Firefox login. If it says the session expired, open https://video.manchester.ac.uk/lectures in Firefox, ask Jack to log in, wait ~15s, retry.
+- Video portal logs in automatically with the Shibboleth creds in `~/.config/uom-video/credentials.env` (never print it); session cookies cache in `cookies.json` next to it.
+- The `uom-video` MCP server (`kb/video_mcp.py`) exposes `list_videos`, `download_video`, `get_transcript`, `sync_videos` — prefer it for "get me lecture X" / "what was said in lecture Y".
 - Canvas API uses the MCP server's OAuth tokens in `~/.canvas-mcp/tokens.json` (never print them).
 
 For live data (grades, submissions, anything not in the archive) use the Canvas MCP; its `canvas_api` tool can call any Canvas REST endpoint.
