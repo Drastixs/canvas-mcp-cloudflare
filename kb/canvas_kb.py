@@ -430,8 +430,16 @@ def index(args):
     n = 0
     for f in (ROOT / "text").rglob("*.md"):
         rel = f.relative_to(ROOT / "text")
-        text = f.read_text(errors="replace")
-        rows = [(rel.parts[0], str(rel)[:-3], loc, body) for loc, body in chunks(text) if body.strip()]
+        text = re.sub(r"^<!--.*?-->\n", "", f.read_text(errors="replace"))
+        merged = []
+        for loc, body in chunks(text):
+            if not body.strip():
+                continue
+            if merged and len(body) < 400:  # tiny tail chunks rank unfairly high under BM25
+                merged[-1][1] += "\n" + body
+            else:
+                merged.append([loc, body])
+        rows = [(rel.parts[0], str(rel)[:-3], loc, body) for loc, body in merged]
         db.executemany("insert into chunks values (?,?,?,?)", rows)
         n += len(rows)
     db.commit(); db.close()
