@@ -217,6 +217,15 @@ export class CanvasClient {
   }
 
   // ---------------------
+  // RAW REQUEST (generic escape hatch for canvas_api)
+  // ---------------------
+  async rawRequest(method: string, path: string, params?: Record<string, unknown>, body?: unknown): Promise<any> {
+    const url = path.startsWith('/api/') ? `${this.baseURL.replace(/\/api\/v1$/, "")}${path}` : `/${path.replace(/^\/+/, '').replace(/^api\/v1\//, '')}`;
+    const response = await this.client.request({ method, url, params, data: body });
+    return response.data;
+  }
+
+  // ---------------------
   // HEALTH CHECK
   // ---------------------
   async healthCheck(): Promise<{ status: 'ok' | 'error'; timestamp: string; user?: any }> {

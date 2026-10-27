@@ -72,6 +72,22 @@ const RAW_TOOLS: Tool[] = [
     }
   },
 
+  // Generic escape hatch: any Canvas REST endpoint the web app can reach
+  {
+    name: "canvas_api",
+    description: "Call any Canvas REST API endpoint as the logged-in user (anything the web app can do). path is relative to /api/v1 (e.g. 'courses/123/pages/week-1') or absolute ('/api/graphql'). GET lists are auto-paginated. Use for endpoints without a dedicated tool.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        method: { type: "string", enum: ["GET", "POST", "PUT", "DELETE"], description: "HTTP method (default GET)" },
+        path: { type: "string", description: "Endpoint path, e.g. 'courses/123/modules?include[]=items'" },
+        params: { type: "object", description: "Query string parameters" },
+        body: { type: "object", description: "JSON body for POST/PUT" }
+      },
+      required: ["path"]
+    }
+  },
+
   // Health and system tools
   {
     name: "canvas_health_check",
@@ -969,6 +985,7 @@ function buildToolInputSchema(tool: Tool): Tool["inputSchema"] {
 }
 
 const DEFAULT_READ_ONLY_TOOLS = new Set([
+  "canvas_api",
   "canvas_check_auth",
   "canvas_health_check",
   "canvas_list_courses",
@@ -1529,6 +1546,16 @@ export class CanvasMCPServer {
 
             return {
               content: [{ type: "text", text: JSON.stringify(status) }]
+            };
+          }
+
+          case "canvas_api": {
+            const { method = "GET", path, params, body } = args as {
+              method?: string; path: string; params?: Record<string, unknown>; body?: unknown;
+            };
+            const result = await this.client.rawRequest(method, path, params, body);
+            return {
+              content: [{ type: "text", text: JSON.stringify(stripNulls(result)) }]
             };
           }
 
