@@ -111,11 +111,24 @@ FILE_LINK = re.compile(r"/(?:courses/\d+/)?files/(\d+)")
 VIDEO_LINK = re.compile(r"https?://video\.manchester\.ac\.uk/lectures/[0-9a-f]{32}/[0-9a-f-]{36}/?")
 
 
+MODULE_CODE = re.compile(r"^[A-Z]{4}\d{5}$")  # real course units, e.g. COMP26120 (not PASS/careers/H&S)
+
+
+def current_modules(courses):
+    """Only academic modules from the latest academic year (e.g. '2026-27')."""
+    years = [(c.get("term") or {}).get("name", "")[:7] for c in courses]
+    latest = max((y for y in years if re.match(r"\d{4}-\d{2}", y)), default="")
+    return [c for c in courses if MODULE_CODE.match(c.get("course_code") or "")
+            and (c.get("term") or {}).get("name", "").startswith(latest)]
+
+
 def sync(args):
     cv = Canvas()
     courses = cv.get("courses", **{"include[]": ["term", "syllabus_body"], "state[]": ["available", "completed"]}) or []
     if args.course:
         courses = [c for c in courses if str(c["id"]) in args.course]
+    else:
+        courses = current_modules(courses)
     fstate = load_state("files")
     index = []
     for c in courses:
@@ -282,7 +295,9 @@ def videos(args):
             continue
         code = re.match(r"\s*([A-Z]{3,5}\s?\d?[0-9A-Z]{3,6})", v["title"])
         code = re.sub(r"\s+", "", code.group(1)) if code else ""
-        base = cdirs.get(code, ROOT / "courses" / "_other")
+        if code not in cdirs:
+            continue
+        base = cdirs[code]
         when = time.strftime("%Y-%m-%d", time.strptime(re.sub(r" [A-Z]{3,4} ", " ", v["creationDate"]), "%a %b %d %H:%M:%S %Y"))
         stem = base / "videos" / safe(f"{when} {v['title']}", 150)
         stem.parent.mkdir(parents=True, exist_ok=True)

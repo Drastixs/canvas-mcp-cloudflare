@@ -5,7 +5,7 @@ description: Answer questions about Jack's university modules (lectures, slides,
 
 # Uni search (local Canvas archive)
 
-Everything from Canvas (all courses, years 1–2) plus every lecture recording on video.manchester.ac.uk is mirrored to `~/Documents/Uni/canvas/`:
+Year 2 academic modules (current year, COMPxxxxx units only — no Year 1, PASS, careers or H&S courses) from Canvas, plus their lecture recordings on video.manchester.ac.uk, are mirrored to `~/Documents/Uni/canvas/`:
 
 - `courses/<CODE Name>/` — originals: `files/`, `pages/`, `assignments/`, `announcements/`, `discussions/`, `videos/*.mp4|.vtt`, `modules.md`, `links.md`, `syllabus.md`
 - `text/<CODE Name>/` — searchable Markdown of all of the above (PDF/slides have `## Page N`, transcripts have `[h:mm:ss]`)
@@ -26,7 +26,7 @@ Course codes: check `courses.json` or `ls ~/Documents/Uni/canvas/courses`.
 ## Refreshing
 
 - `canvas-kb all` — sync Canvas, fetch new lecture recordings + captions, extract text, reindex (incremental; safe to re-run).
-- `canvas-kb sync --course 86642` for one course; `canvas-kb videos --no-mp4` for captions only.
+- `canvas-kb sync --course 86642` to sync any one course by id (bypasses the Year-2 filter); `canvas-kb videos --no-mp4` for captions only.
 - Video portal uses the Firefox login. If it says the session expired, open https://video.manchester.ac.uk/lectures in Firefox, ask Jack to log in, wait ~15s, retry.
 - Canvas API uses the MCP server's OAuth tokens in `~/.canvas-mcp/tokens.json` (never print them).
 
