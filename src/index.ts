@@ -75,7 +75,7 @@ const RAW_TOOLS: Tool[] = [
   // Generic escape hatch: any Canvas REST endpoint the web app can reach
   {
     name: "canvas_api",
-    description: "Call any Canvas REST API endpoint as the logged-in user (anything the web app can do). path is relative to /api/v1 (e.g. 'courses/123/pages/week-1') or absolute ('/api/graphql'). GET lists are auto-paginated. Use for endpoints without a dedicated tool.",
+    description: "Call any Canvas REST API endpoint as the logged-in user (anything the web app can do). path is relative to /api/v1 (e.g. 'courses/123/pages/week-1') or absolute ('/api/graphql'). GET lists are auto-paginated. Non-GET methods need CANVAS_API_ALLOW_WRITES=true on the server. Use for endpoints without a dedicated tool.",
     inputSchema: {
       type: "object",
       properties: {
@@ -1553,6 +1553,9 @@ export class CanvasMCPServer {
             const { method = "GET", path, params, body } = args as {
               method?: string; path: string; params?: Record<string, unknown>; body?: unknown;
             };
+            if (method.toUpperCase() !== "GET" && process.env.CANVAS_API_ALLOW_WRITES !== "true") {
+              throw new Error("canvas_api is read-only on this server (set CANVAS_API_ALLOW_WRITES=true to allow POST/PUT/DELETE)");
+            }
             const result = await this.client.rawRequest(method, path, params, body);
             return {
               content: [{ type: "text", text: JSON.stringify(stripNulls(result)) }]
