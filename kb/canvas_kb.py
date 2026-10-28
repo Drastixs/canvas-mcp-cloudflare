@@ -341,7 +341,10 @@ def recording_date(created):
 
 
 def video_course_dirs():
+    """Course code -> archive dir. Without courses.json (server mode), UOM_VIDEO_COURSES=COMP1,COMP2 decides."""
     m = {}
+    for code in filter(None, os.environ.get("UOM_VIDEO_COURSES", "").replace(" ", "").split(",")):
+        m[code] = ROOT / "courses" / code
     for c in json.loads((ROOT / "courses.json").read_text()) if (ROOT / "courses.json").exists() else []:
         m[re.sub(r"\s+", "", c["code"] or "")] = ROOT / c["dir"]
     return m
@@ -349,7 +352,7 @@ def video_course_dirs():
 
 def fetch_recording(s, v, mp4=True, base=None):
     """Download captions (+ mp4) for one recording dict from list_recordings. Returns its metadata."""
-    base = base or video_course_dirs().get(v["code"]) or ROOT / "courses" / "_other"
+    base = base or video_course_dirs().get(v["code"]) or ROOT / "courses" / (v["code"] or "_other")
     stem = base / "videos" / safe(f"{v['date']} {v['title']}", 150)
     stem.parent.mkdir(parents=True, exist_ok=True)
     page = s.get(PORTAL + v["path"], timeout=60).text

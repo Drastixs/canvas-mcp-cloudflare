@@ -1,0 +1,11 @@
+# uom-video MCP server (video.manchester.ac.uk lecture recordings) for the home lab.
+FROM python:3.12-slim
+RUN pip install --no-cache-dir "mcp>=2,<3" requests pymupdf html2text uvicorn
+WORKDIR /app
+COPY canvas_kb.py video_mcp.py ./
+ENV MCP_TRANSPORT=streamable-http MCP_HTTP_PORT=3001 \
+    CANVAS_KB_ROOT=/data/archive UOM_CREDENTIALS=/data/credentials.env \
+    PYTHONUNBUFFERED=1 HOME=/tmp
+USER 1000:1000
+EXPOSE 3001
+CMD ["python", "video_mcp.py"]

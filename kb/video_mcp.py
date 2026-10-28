@@ -115,5 +115,34 @@ def get_transcript(ref: str) -> str:
     return f"# {meta['title']} ({meta['date']})\n" + kb.vtt_to_md(vtt.read_text(errors="replace"), meta["url"])
 
 
+def serve_http():
+    """Streamable-HTTP mode for the home lab: bearer-token auth, stateless sessions."""
+    import hmac
+    import os
+
+    import uvicorn
+
+    token = os.environ["MCP_BEARER_TOKEN"]
+    app = mcp.streamable_http_app(stateless_http=True, json_response=True, host="0.0.0.0")
+
+    async def auth(scope, receive, send):
+        if scope["type"] == "http":
+            got = dict(scope["headers"]).get(b"authorization", b"").decode()
+            if not hmac.compare_digest(got, f"Bearer {token}"):
+                await send({"type": "http.response.start", "status": 401,
+                            "headers": [(b"content-type", b"text/plain")]})
+                await send({"type": "http.response.body", "body": b"unauthorized"})
+                return
+        await app(scope, receive, send)
+
+    uvicorn.run(auth, host=os.environ.get("MCP_HTTP_HOST", "0.0.0.0"),
+                port=int(os.environ.get("MCP_HTTP_PORT", "3001")), log_level="info")
+
+
 if __name__ == "__main__":
-    mcp.run()
+    import os
+
+    if os.environ.get("MCP_TRANSPORT") == "streamable-http":
+        serve_http()
+    else:
+        mcp.run()
