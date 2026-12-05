@@ -46,13 +46,20 @@ export class CanvasClient {
   private baseURL: string;
   private maxRetries: number = 3;
   private retryDelay: number = 1000;
+  // How many times one request may refresh the token after a 401.
+  private authRetries: number = 1;
   private onUnauthorized?: () => Promise<string | null>;
   private refreshPromise: Promise<string | null> | null = null;
 
-  constructor(token: string | undefined, domain: string, options?: { maxRetries?: number; retryDelay?: number }) {
+  constructor(
+    token: string | undefined,
+    domain: string,
+    options?: { maxRetries?: number; retryDelay?: number; timeout?: number; adapter?: 'fetch'; authRetries?: number }
+  ) {
     this.baseURL = `https://${domain}/api/v1`;
     this.maxRetries = options?.maxRetries ?? 3;
     this.retryDelay = options?.retryDelay ?? 1000;
+    this.authRetries = options?.authRetries ?? 1;
 
     this.client = axios.create({
       baseURL: this.baseURL,
@@ -60,7 +67,10 @@ export class CanvasClient {
         'Authorization': token ? `Bearer ${token}` : '',
         'Content-Type': 'application/json'
       },
-      timeout: 30000 // 30 second timeout
+      timeout: options?.timeout ?? 30000,
+      // Workers have no Node http module; axios then needs its fetch adapter.
+      // Axios defaults fetch's cache mode to 'default', which Workers reject.
+      ...(options?.adapter ? { adapter: options.adapter, fetchOptions: { cache: 'no-store' } } : {})
     });
 
     this.setupInterceptors();
@@ -114,8 +124,14 @@ export class CanvasClient {
         const config = error.config as any;
 
         // 401 interception: attempt token refresh before retrying
-        if (error.response?.status === 401 && config && !config.__authRetried && this.onUnauthorized) {
-          config.__authRetried = true;
+        // Canvas cancels the previous access token on every refresh. When two
+        // stateless requests refresh the same refresh token at the same time,
+        // one of them can get a 401 again, so more than one retry is allowed.
+        if (error.response?.status === 401 && config && (config.__authRetries ?? 0) < this.authRetries && this.onUnauthorized) {
+          config.__authRetries = (config.__authRetries ?? 0) + 1;
+          if (config.__authRetries > 1) {
+            await this.sleep(100 + Math.floor(Math.random() * 400));
+          }
 
           // Mutex: if a refresh is already in flight, wait for it
           if (!this.refreshPromise) {
@@ -191,7 +207,8 @@ export class CanvasClient {
         }
         
         console.error('[Canvas API] Unexpected error:', error.message);
-        throw error;
+        // Do not rethrow the AxiosError: its config holds the Authorization header.
+        throw new CanvasAPIError(`Unexpected error: ${error.message}`, 0, null);
       }
     );
   }

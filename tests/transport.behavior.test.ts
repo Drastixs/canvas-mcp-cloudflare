@@ -50,10 +50,13 @@ function buildStdioServer(): CanvasMCPServer {
   const config = loadConfigFromEnvironment({
     CANVAS_API_TOKEN: "test-token",
     CANVAS_DOMAIN: "test.instructure.com",
-    MCP_TRANSPORT: "stdio"
+    MCP_TRANSPORT: "stdio",
+    MCP_TOOL_ALLOWLIST: "canvas_health_check,canvas_get_course,canvas_list_courses,canvas_create_course"
   });
   return new CanvasMCPServer(config, createMockClient() as any);
 }
+
+const TEST_BEARER = "test-bearer";
 
 function buildHttpServer(allowedOrigins: string[]): CanvasMCPServer {
   const config = loadConfigFromEnvironment({
@@ -63,6 +66,7 @@ function buildHttpServer(allowedOrigins: string[]): CanvasMCPServer {
     MCP_HTTP_HOST: "127.0.0.1",
     MCP_HTTP_PORT: "0",
     MCP_HTTP_PATH: "/mcp",
+    MCP_BEARER_TOKEN: TEST_BEARER,
     MCP_HTTP_ALLOWED_ORIGINS: allowedOrigins.join(",")
   });
   return new CanvasMCPServer(config, createMockClient() as any);
@@ -222,14 +226,21 @@ describe("toolsets", () => {
   });
 
   it("filters tools by toolset", () => {
-    const student = getToolsForToolsets(["student"]).map((tool) => tool.name);
-    const all = getToolsForToolsets(["student", "instructor", "admin"]).map((tool) => tool.name);
+    const allowlist = ["canvas_list_courses", "canvas_submit_grade", "canvas_list_sub_accounts"];
+    const student = getToolsForToolsets(["student"], allowlist).map((tool) => tool.name);
+    const all = getToolsForToolsets(["student", "instructor", "admin"], allowlist).map((tool) => tool.name);
     expect(student).toContain("canvas_list_courses");
     expect(student).not.toContain("canvas_submit_grade");
     expect(student).not.toContain("canvas_list_sub_accounts");
     expect(all).toContain("canvas_submit_grade");
     expect(all).toContain("canvas_list_sub_accounts");
     expect(all.length).toBeGreaterThan(student.length);
+  });
+
+  it("hides write tools by default", () => {
+    const all = getToolsForToolsets(["student", "instructor", "admin"]).map((tool) => tool.name);
+    expect(all).toContain("canvas_list_courses");
+    expect(all).not.toContain("canvas_submit_grade");
   });
 });
 
@@ -243,7 +254,7 @@ describe("streamable-http transport", () => {
     }
   });
 
-  it("supports initialize, tools/list, tools/call success/failure, and returns 405 for unsupported methods", async () => {
+  it("is stateless: no session IDs, 405 for GET/DELETE/PUT, bearer token required", async () => {
     server = buildHttpServer([]);
     await server.connectStreamableHttp();
 
@@ -257,7 +268,8 @@ describe("streamable-http transport", () => {
       const headers: Record<string, string> = {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
-        "mcp-protocol-version": "2025-11-25"
+        "mcp-protocol-version": "2025-11-25",
+        authorization: `Bearer ${TEST_BEARER}`
       };
       if (options?.origin) {
         headers.origin = options.origin;
@@ -284,8 +296,9 @@ describe("streamable-http transport", () => {
       }
     });
     expect(initResponse.status).toBe(200);
+    // Stateless: no session ID is issued.
     const sessionId = initResponse.headers.get("mcp-session-id");
-    expect(sessionId).toBeTruthy();
+    expect(sessionId).toBeNull();
     const initJson = (await initResponse.json()) as JsonRpcMessage;
     expect(initJson.result).toBeTruthy();
 
@@ -333,8 +346,13 @@ describe("streamable-http transport", () => {
     expect(structuredError.retryable).toBe(false);
     expect(structuredError.suggestion).toBeTruthy();
 
-    const putResponse = await fetch(url as string, { method: "PUT" });
-    expect(putResponse.status).toBe(405);
+    for (const method of ["PUT", "GET", "DELETE"]) {
+      const response = await fetch(url as string, { method, headers: { authorization: `Bearer ${TEST_BEARER}` } });
+      expect(response.status).toBe(405);
+    }
+
+    const noBearer = await fetch(url as string, { method: "POST", body: "{}" });
+    expect(noBearer.status).toBe(401);
   });
 
   it("returns 403 for invalid Origin header when allowed origins are configured", async () => {
@@ -348,6 +366,7 @@ describe("streamable-http transport", () => {
       headers: {
         "content-type": "application/json",
         accept: "application/json, text/event-stream",
+        authorization: `Bearer ${TEST_BEARER}`,
         origin: "https://malicious.example"
       },
       body: JSON.stringify({

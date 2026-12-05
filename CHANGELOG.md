@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0] - 2026-12-05
+
+### Added
+- Cloudflare Worker entry (`src/worker.ts`, `wrangler.jsonc`). Stateless streamable HTTP: no MCP sessions and no storage. Clients send Canvas credentials in headers (`Authorization`/`X-Canvas-Token`, or `X-Canvas-Refresh-Token` + `X-Canvas-Client-Id` + `X-Canvas-Client-Secret`) on every request.
+- Canvas domain allowlist, optional `MCP_ACCESS_KEY`, CORS for browser clients.
+- `npm run credentials`: prints the credentials an MCP client must keep (from the token store or a new `--login`).
+- Worker tests (`tests/worker.test.ts`).
+
+### Changed
+- Split the core (`src/server.ts`, no Node-only imports) from the Node entry (`src/index.ts`). Auth goes through a `CanvasAuthProvider`.
+- Node streamable HTTP mode is stateless only. `MCP_HTTP_STATEFUL` is removed.
+- A 401 can trigger more than one token refresh (Canvas cancels the old access token on each refresh).
+- Errors are logged as messages only, so the `Authorization` header never goes into logs.
+- Token refresh uses `fetch` instead of axios.
+
+### Removed
+- Home-lab-only files (`kb/`, old `dist/`, release scripts and fix notes).
+
 ## [Unreleased]
 
 ### Changed

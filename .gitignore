@@ -57,3 +57,7 @@ auth/.venv/
 
 # Ruff cache
 .ruff_cache/
+
+# Wrangler
+.wrangler/
+.dev.vars

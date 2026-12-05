@@ -1,20 +1,9 @@
 {
-  "name": "canvas-mcp-server",
-  "version": "2.3.1",
-  "description": "A comprehensive Model Context Protocol (MCP) server for Canvas LMS with full student functionality and account management",
+  "name": "canvas-mcp-cloudflare",
+  "version": "2.4.0",
+  "description": "Stateless Canvas LMS MCP server for Cloudflare Workers. MCP clients keep their own Canvas credentials and send them on each request.",
   "type": "module",
   "main": "build/index.js",
-  "bin": {
-    "canvas-mcp-server": "build/index.js"
-  },
-  "mcp": {
-    "server": {
-      "command": "node",
-      "args": [
-        "./build/index.js"
-      ]
-    }
-  },
   "scripts": {
     "build": "tsc",
     "build:watch": "tsc --watch",
@@ -34,20 +23,16 @@
     "clean": "rimraf build coverage .nyc_output",
     "docker:build": "docker build -t canvas-mcp:latest .",
     "docker:run": "docker run --env-file .env canvas-mcp:latest",
-    "docker:compose:up": "docker-compose up -d",
-    "docker:compose:down": "docker-compose down",
-    "docker:compose:logs": "docker-compose logs -f",
-    "health-check": "./scripts/health-check.sh",
-    "deploy": "./scripts/deploy.sh",
     "inspector": "npx @modelcontextprotocol/inspector build/index.js",
-    "publish": "npm run build",
-    "release": "./release.sh",
-    "release:dry-run": "echo 'Dry run mode - no actual publishing' && npm run build && npm run type-check",
-    "precommit": "npm run lint && npm run type-check && npm run test:unit"
+    "precommit": "npm run lint && npm run type-check && npm run test:unit",
+    "dev:worker": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "credentials": "npm run build --silent && node build/cli/client-credentials.js"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/DMontgomery40/mcp-canvas-lms.git"
+    "url": "git+https://github.com/Drastixs/canvas-mcp-cloudflare.git"
   },
   "keywords": [
     "canvas",
@@ -65,9 +50,9 @@
   "author": "David Montgomery <dmontg@gmail.com>",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/DMontgomery40/mcp-canvas-lms/issues"
+    "url": "https://github.com/Drastixs/canvas-mcp-cloudflare/issues"
   },
-  "homepage": "https://github.com/DMontgomery40/mcp-canvas-lms#readme",
+  "homepage": "https://github.com/Drastixs/canvas-mcp-cloudflare#readme",
   "engines": {
     "node": ">=18.0.0",
     "npm": ">=8.0.0"
@@ -92,7 +77,8 @@
     "prettier": "^3.2.5",
     "rimraf": "^5.0.5",
     "typescript": "^5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "^4.0.18",
+    "wrangler": "^4.171.0"
   },
   "overrides": {
     "hono": "^4.13.5",
@@ -106,8 +92,5 @@
     "LICENSE",
     "package.json"
   ],
-  "publishConfig": {
-    "access": "public",
-    "registry": "https://registry.npmjs.org/"
-  }
+  "private": true
 }

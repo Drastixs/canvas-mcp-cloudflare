@@ -1,6 +1,6 @@
 // src/auth/token-refresh.ts
-
-import axios from 'axios';
+//
+// Uses the global fetch, so it runs on Node 18+ and on Cloudflare Workers.
 
 export class RefreshTokenExpiredError extends Error {
   constructor(message: string) {
@@ -17,38 +17,31 @@ export interface RefreshParams {
 }
 
 export async function refreshAccessToken(params: RefreshParams): Promise<{ access_token: string }> {
-  try {
-    const response = await axios.post(
-      `https://${params.domain}/login/oauth2/token`,
-      new URLSearchParams({
-        grant_type: 'refresh_token',
-        client_id: params.clientId,
-        client_secret: params.clientSecret,
-        refresh_token: params.refreshToken,
-      }).toString(),
-      {
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        timeout: 15000,
-      }
+  const response = await fetch(`https://${params.domain}/login/oauth2/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: params.clientId,
+      client_secret: params.clientSecret,
+      refresh_token: params.refreshToken,
+    }).toString(),
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (response.status === 400 || response.status === 401) {
+    throw new RefreshTokenExpiredError(
+      `Refresh token rejected (${response.status}): token may have been revoked`
     );
-
-    if (!response.data.access_token) {
-      throw new RefreshTokenExpiredError('Token refresh returned no access_token');
-    }
-
-    return { access_token: response.data.access_token };
-  } catch (error: unknown) {
-    if (error instanceof RefreshTokenExpiredError) throw error;
-
-    if (axios.isAxiosError(error) && error.response) {
-      const status = error.response.status;
-      if (status === 400 || status === 401) {
-        throw new RefreshTokenExpiredError(
-          `Refresh token rejected (${status}): token may have been revoked`
-        );
-      }
-    }
-
-    throw error;
   }
+  if (!response.ok) {
+    throw new Error(`Token refresh failed with HTTP ${response.status}`);
+  }
+
+  const data = (await response.json()) as { access_token?: string };
+  if (!data.access_token) {
+    throw new RefreshTokenExpiredError('Token refresh returned no access_token');
+  }
+
+  return { access_token: data.access_token };
 }

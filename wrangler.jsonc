@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "canvas-mcp",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-01",
+  // nodejs_compat: some dependencies (axios, the MCP SDK) import Node built-ins.
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  // Stateless: no Durable Objects, KV, D1 or R2 bindings. Clients send their
+  // Canvas credentials on every request.
+  "vars": {
+    "CANVAS_DOMAIN": "canvas.manchester.ac.uk",
+    "ALLOWED_CANVAS_DOMAINS": "canvas.manchester.ac.uk,*.instructure.com",
+    "CANVAS_TOOLSETS": "student",
+    "MCP_TOOL_ALLOWLIST": "",
+    "CANVAS_API_ALLOW_WRITES": "false",
+    "ALLOWED_ORIGINS": ""
+  }
+  // Optional secret (set with: npx wrangler secret put MCP_ACCESS_KEY)
+  //   MCP_ACCESS_KEY - when set, clients must also send X-MCP-Access-Key.
+}

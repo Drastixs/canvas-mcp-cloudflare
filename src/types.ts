@@ -685,13 +685,16 @@ export interface CanvasClientConfig {
   maxRetries?: number;
   retryDelay?: number;
   timeout?: number;
+  // Allow POST/PUT/DELETE through the canvas_api passthrough tool.
+  allowWrites?: boolean;
+  // 'fetch' on runtimes without Node's http module (Cloudflare Workers).
+  httpAdapter?: 'fetch';
 }
 
 export interface MCPTransportHttpConfig {
   host?: string;
   port?: number;
   path?: string;
-  statefulSession?: boolean;
   enableJsonResponse?: boolean;
   allowedOrigins?: string[];
   bearerToken?: string;
@@ -711,6 +714,8 @@ export interface MCPServerConfig {
   canvas: CanvasClientConfig;
   // Which groups of tools to expose; defaults to ['student'].
   toolsets?: Toolset[];
+  // Exact tool names to expose; empty means the default read-only set.
+  toolAllowlist?: string[];
   transport?: MCPTransportConfig;
   logging?: {
     level: 'debug' | 'info' | 'warn' | 'error';
